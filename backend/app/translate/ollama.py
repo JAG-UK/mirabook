@@ -20,6 +20,74 @@ class ModelUnavailable(RuntimeError):
     """The configured model is not there. Actionable, so it is not a 500."""
 
 
+# The app stores language display names ("Spanish"); the Translategemma
+# template was trained with ISO 639-1 codes. Covers the common languages;
+# an unknown name simply omits the code rather than guessing one.
+_LANG_CODES = {
+    "english": "en",
+    "spanish": "es",
+    "french": "fr",
+    "german": "de",
+    "italian": "it",
+    "portuguese": "pt",
+    "dutch": "nl",
+    "russian": "ru",
+    "ukrainian": "uk",
+    "polish": "pl",
+    "turkish": "tr",
+    "arabic": "ar",
+    "hebrew": "he",
+    "persian": "fa",
+    "hindi": "hi",
+    "urdu": "ur",
+    "bengali": "bn",
+    "tamil": "ta",
+    "japanese": "ja",
+    "korean": "ko",
+    "chinese": "zh",
+    "vietnamese": "vi",
+    "thai": "th",
+    "indonesian": "id",
+    "malay": "ms",
+    "swedish": "sv",
+    "norwegian": "no",
+    "danish": "da",
+    "finnish": "fi",
+    "czech": "cs",
+    "greek": "el",
+    "hungarian": "hu",
+    "romanian": "ro",
+    "bulgarian": "bg",
+    "croatian": "hr",
+    "serbian": "sr",
+    "catalan": "ca",
+    "galician": "gl",
+    "swahili": "sw",
+}
+
+
+def _gemma_lang(name: str) -> str:
+    code = _LANG_CODES.get(name.lower())
+    return f"{name} ({code})" if code else name
+
+
+def _translategemma_prompt(src: str, tgt: str, text: str) -> str:
+    """Google's trained translation template (see the model card): one user
+    message, language name + ISO code, and two blank lines before the text.
+    Only Translategemma was trained on this shape — other families keep the
+    generic TRANSLATE_SYSTEM."""
+    return (
+        f"You are a professional {_gemma_lang(src)} to {_gemma_lang(tgt)} translator.\n"
+        f"Your goal is to accurately convey the meaning and nuances of the original "
+        f"{src} text while respecting the target language's grammar, vocabulary, and "
+        f"cultural sensitivities.\n"
+        f"Produce only the {tgt} translation, without any additional explanations "
+        f"or commentary.\n"
+        f"Please translate the following {src} text into {tgt}:\n"
+        f"\n\n{text}"
+    )
+
+
 class OllamaProvider(TranslationProvider):
     """Talks to a local (or remote) Ollama server via its /api/chat endpoint."""
 
@@ -49,7 +117,14 @@ class OllamaProvider(TranslationProvider):
             return False
         return not re.search(r"gemma-?[4-9]", name)
 
+    def _is_translategemma(self) -> bool:
+        return "translategemma" in self._model.lower()
+
     def _messages(self, system: str, user: str) -> list[dict]:
+        if not system.strip():
+            # A prebuilt single-message prompt (the Translategemma template):
+            # send it as-is, no folding, no system turn.
+            return [{"role": "user", "content": user}]
         if self._needs_folded_system():
             return [{"role": "user", "content": f"{system}\n\n{user}"}]
         return [
@@ -128,6 +203,8 @@ class OllamaProvider(TranslationProvider):
             ) from e
 
     async def _translate_text(self, text: str, src: str, tgt: str) -> str:
+        if self._is_translategemma():
+            return await self._chat("", _translategemma_prompt(src, tgt, text))
         return await self._chat(TRANSLATE_SYSTEM.format(src=src, tgt=tgt), text)
 
     async def gloss(self, text: str, context: str, src: str, tgt: str) -> str:

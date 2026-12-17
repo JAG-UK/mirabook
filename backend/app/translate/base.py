@@ -6,7 +6,8 @@ from app.models import Alternative, Block, BlockType, Explanation, TranslatedBlo
 
 # Bump when prompts change so cached translations are recomputed (it is part of
 # the per-model cache key). Avoids serving stale output from an older prompt.
-PROMPT_VERSION = "3"
+# 4: the Ollama path sends Google's trained Translategemma template.
+PROMPT_VERSION = "4"
 
 # Shared prompt fragments so every provider behaves consistently. Worded for
 # "helpful" instruct models (gemma2, qwen, …) that otherwise add preambles,

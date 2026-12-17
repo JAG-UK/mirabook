@@ -7,6 +7,7 @@ does not raise, it just quietly produces worse translations.
 import httpx
 import pytest
 
+from app.translate.base import TRANSLATE_SYSTEM
 from app.translate.ollama import ModelUnavailable, OllamaProvider
 
 
@@ -55,6 +56,52 @@ def test_other_families_keep_the_conventional_system_message(model):
 def test_model_name_matching_is_case_insensitive():
     assert provider("Gemma2:27B")._needs_folded_system() is True
     assert provider("Gemma4:31B")._needs_folded_system() is False
+
+
+# --- the trained Translategemma translation template ---
+
+
+async def capture_chat(monkeypatch):
+    """Record the (system, user) pairs the provider would send."""
+    calls: list[tuple[str, str]] = []
+
+    async def rec(self, system, user, *, as_json=False):
+        calls.append((system, user))
+        return "hola"
+
+    monkeypatch.setattr(OllamaProvider, "_chat", rec)
+    return calls
+
+
+def test_an_empty_system_sends_a_single_user_message():
+    assert provider("translategemma:4b")._messages("", "ONLY") == [
+        {"role": "user", "content": "ONLY"}
+    ]
+
+
+async def test_translategemma_translation_uses_the_trained_template(monkeypatch):
+    """Model card shape: one user message, name+code languages, and two
+    blank lines before the text to translate."""
+    calls = await capture_chat(monkeypatch)
+    await provider("translategemma:4b")._translate_text("Hola", "Spanish", "English")
+
+    system, user = calls[0]
+    assert system == ""  # the card wants no system turn at all
+    assert user.startswith("You are a professional Spanish (es) to English (en) translator.")
+    assert "Produce only the English translation" in user
+    assert user.endswith("Please translate the following Spanish text into English:\n\n\nHola")
+
+
+async def test_an_unknown_language_name_just_omits_the_code(monkeypatch):
+    calls = await capture_chat(monkeypatch)
+    await provider("translategemma:4b")._translate_text("Hola", "Esperanto", "English")
+    assert "professional Esperanto to English (en) translator" in calls[0][1]
+
+
+async def test_other_models_keep_the_generic_translate_system(monkeypatch):
+    calls = await capture_chat(monkeypatch)
+    await provider("qwen3:8b")._translate_text("Hola", "Spanish", "English")
+    assert calls[0] == (TRANSLATE_SYSTEM.format(src="Spanish", tgt="English"), "Hola")
 
 
 # --- a model that was never pulled ---
