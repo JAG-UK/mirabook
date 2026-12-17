@@ -78,9 +78,10 @@ class Explanation(BaseModel):
 
 
 class Reader(BaseModel):
-    """A person using this Mirabook, not an account. There is one password for
-    the whole app; readers are the "who's reading?" picker, stored centrally so
-    a phone and a tablet show the same people."""
+    """A person using this Mirabook. Readers are the "who's reading?" picker,
+    stored centrally so a phone and a tablet show the same people. Each one
+    belongs to the login that introduced it (`owner`), so no one sees or
+    changes anyone else's; with auth off every reader is unowned and shared."""
 
     id: str
     name: str
@@ -88,6 +89,7 @@ class Reader(BaseModel):
     settings_json: str = "{}"  # opaque to the backend; the UI owns its shape
     updated_at: str
     deleted_at: str | None = None
+    owner: str | None = None  # the login that owns this reader; server-set only
 
 
 class ReadingProgress(BaseModel):

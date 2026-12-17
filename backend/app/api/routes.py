@@ -34,6 +34,12 @@ def _settings(req: Request):
     return req.app.state.settings
 
 
+def _owner(req: Request) -> str | None:
+    """The logged-in username, or None when auth is off — then there is no
+    identity to separate by, and readers are shared as they always were."""
+    return getattr(req.state, "user", None)
+
+
 @router.get("/health")
 async def health(req: Request):
     """Provider status, including whether the configured model is actually
@@ -65,17 +71,20 @@ async def list_books(req: Request):
 
 @router.get("/readers", response_model=list[Reader])
 async def list_readers(req: Request):
-    """Who reads on this Mirabook. Held centrally so a phone and a tablet show
-    the same people — not accounts: the app has one password."""
-    return _store(req).list_readers()
+    """Who reads on this Mirabook, as this login sees it: its own readers and
+    no one else's. Held centrally so a phone and a tablet show the same
+    people. With auth off there is no identity, and the list is shared."""
+    return _store(req).list_readers(owner=_owner(req))
 
 
 @router.put("/readers", response_model=list[Reader])
 async def save_readers(req: Request, readers: list[Reader]):
     """Merge a device's view of the reader list and return the merged result.
     Renames, new readers and removals all arrive this way; a removal is a
-    `deleted_at` rather than a delete, so it survives the trip."""
-    return _store(req).save_readers(readers)
+    `deleted_at` rather than a delete, so it survives the trip. A reader the
+    server has never seen belongs to the caller; one owned by someone else
+    is left alone."""
+    return _store(req).save_readers(readers, owner=_owner(req))
 
 
 @router.post("/readers/{reader_id}/sync", response_model=SyncResponse)
@@ -87,8 +96,12 @@ async def sync(req: Request, reader_id: str, body: SyncPayload, since: str | Non
     which is what a new device does.
     """
     store = _store(req)
-    if not any(r.id == reader_id for r in store.list_readers()):
+    reader = store.get_reader(reader_id)
+    if reader is None or reader.deleted_at is not None:
         raise HTTPException(404, "Reader not found")
+    owner = _owner(req)
+    if owner is not None and reader.owner != owner:
+        raise HTTPException(403, "Not your reader")
     # Read the clock before merging: anything written during this call must
     # look newer than the token we hand back, or the next sync will skip it.
     token = now_iso()

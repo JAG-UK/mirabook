@@ -17,7 +17,9 @@
 #   PORT                     port to serve on (default 8000)
 #   MIRABOOK_OLLAMA_MODEL    model to use (default gemma2:27b)
 #   MIRABOOK_OLLAMA_HOST     Ollama URL (default http://localhost:11434)
-#   MIRABOOK_BASIC_AUTH      "user:pass" — STRONGLY recommended for a public URL
+#   MIRABOOK_BASIC_AUTH      "user:pass" pairs, comma-separated — required; the
+#                            server refuses to start without it (dev without
+#                            auth: uv run uvicorn)
 #   SKIP_BUILD=1             reuse an existing frontend/dist
 #
 set -euo pipefail
@@ -44,10 +46,19 @@ else
   fi
 fi
 
-if [ -n "${PUBLIC:-}" ] && [ -z "${MIRABOOK_BASIC_AUTH:-}" ]; then
-  warn "WARNING: PUBLIC=1 with no MIRABOOK_BASIC_AUTH — the public URL will have NO authentication."
-  warn "         Anyone with the link can read, upload books, and use your GPU. Set e.g.:"
-  warn "         export MIRABOOK_BASIC_AUTH=reader:your-strong-password"
+# Several readers share this server, so the password is what keeps strangers
+# out. Required, not recommended: take it from the environment or backend/.env,
+# and export it either way — the health probe below needs it.
+if [ -z "${MIRABOOK_BASIC_AUTH:-}" ]; then
+  MIRABOOK_BASIC_AUTH="$(grep -E '^MIRABOOK_BASIC_AUTH=' "$ROOT/backend/.env" 2>/dev/null | tail -1 | cut -d= -f2-)"
+  export MIRABOOK_BASIC_AUTH
+fi
+if [ -z "${MIRABOOK_BASIC_AUTH:-}" ]; then
+  echo "MIRABOOK_BASIC_AUTH is not set — refusing to start without a password." >&2
+  echo "Either export MIRABOOK_BASIC_AUTH=alice:pass-one,bob:pass-two," >&2
+  echo "or put that line in backend/.env." >&2
+  echo "(For dev without auth: cd backend && uv run uvicorn app.main:app --reload)" >&2
+  exit 1
 fi
 
 # --- build frontend ---
@@ -67,7 +78,7 @@ trap cleanup EXIT INT TERM
 # Wait for the backend. Pass Basic-auth creds to the probe so it isn't rejected
 # by the very auth we just enabled.
 HEALTH_AUTH=()
-[ -n "${MIRABOOK_BASIC_AUTH:-}" ] && HEALTH_AUTH=(-u "$MIRABOOK_BASIC_AUTH")
+[ -n "${MIRABOOK_BASIC_AUTH:-}" ] && HEALTH_AUTH=(-u "${MIRABOOK_BASIC_AUTH%%,*}")
 for _ in $(seq 1 60); do
   if curl -sf "${HEALTH_AUTH[@]}" "http://localhost:$PORT/api/health" >/dev/null 2>&1; then
     READY=1
@@ -93,7 +104,7 @@ if [ -z "${PUBLIC:-}" ]; then
   echo "  ssh -N -L $PORT:localhost:$PORT $(whoami)@$(hostname)"
   echo "then open http://localhost:$PORT there."
   echo
-  echo "To publish it instead, re-run with PUBLIC=1 (set MIRABOOK_BASIC_AUTH first)."
+  echo "To publish it instead, re-run with PUBLIC=1."
   wait "$BACK"
 elif command -v cloudflared >/dev/null; then
   bold "Opening a public Cloudflare tunnel (Ctrl-C to stop everything)…"

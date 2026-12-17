@@ -188,16 +188,29 @@ media) from the backend on one port:
 ./scripts/serve.sh
 ```
 
-It binds to `127.0.0.1`, so nothing outside the machine can reach it. To read
-on another device, forward the port over SSH and open `http://localhost:8000`
-there:
+It binds to `127.0.0.1`, so nothing outside the machine can reach it, and it
+refuses to start without `MIRABOOK_BASIC_AUTH` — set it in the environment or
+in `backend/.env` (copy from `.env.example`). To read on another device,
+forward the port over SSH and open `http://localhost:8000` there:
 
 ```bash
 ssh -N -L 8000:localhost:8000 you@your-server
 ```
 
-That keeps the exposed service OpenSSH rather than an application with one
-shared password, and it needs no code.
+Each browser is asked for the password once per session. The tunnel keeps the
+service exposed to the network OpenSSH rather than the app itself, and the
+password is what the app then asks of everyone who can reach it.
+
+`MIRABOOK_BASIC_AUTH` holds one `user:pass` pair per person, comma-separated
+(`alice:pass-one,bob:pass-two`). The username is more than a login: it is the
+identity that owns readers. Each login's "Who's reading?" picker shows only
+its own readers, and the server refuses to show, rename, or sync anyone
+else's — a reader's progress, favourites and saved words belong to that login
+alone. The books and shelves stay one shared library.
+
+Readers that existed before separation have no owner, so no login sees them;
+the server says so at startup, with the one-line `UPDATE` that adopts them
+for a named user.
 
 ### Putting it on the open internet
 
@@ -210,9 +223,10 @@ PUBLIC=1 ./scripts/serve.sh        # prints an https://….trycloudflare.com URL
 reaches the app over loopback from the same machine, so opening one undoes the
 loopback bind completely.
 
-The backend has no accounts — `MIRABOOK_BASIC_AUTH` is one shared password
-checked on every route, with no rate limiting behind it. For anything more than
-a household, front it with Cloudflare Access or your own reverse proxy. Treat
+The backend has no accounts beyond these Basic-auth pairs — each pair's
+password is checked on every route, with no rate limiting behind it. For
+anything more than a household, front it with Cloudflare Access or your own
+reverse proxy. Treat
 the quick-tunnel URL as public: it changes on every restart, which is churn
 rather than secrecy.
 

@@ -7,8 +7,8 @@ import { startSync } from './sync'
 import { DEFAULT_SETTINGS, Profile, Settings } from './types'
 
 // Readers live on the server, so a phone and a tablet show the same people and
-// carry the same bookmarks and saved words. They are still not accounts: the
-// app has one password, and this is the "who's reading?" picker.
+// carry the same bookmarks and saved words. Each reader belongs to the login
+// that introduced it, so the "who's reading?" picker shows only your own.
 //
 // The *active selection* stays in sessionStorage, which is right — it is a
 // property of this device and this sitting, not of the reader.
@@ -98,6 +98,10 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
 
       if (cancelled) return
       setProfiles(known.filter((r) => !r.deleted_at).map(readerToProfile))
+      // A selection the server's list does not confirm — someone else's reader
+      // from before separation, or one since deleted — goes back to the picker
+      // rather than syncing to it.
+      if (activeId && !known.some((r) => r.id === activeId)) setActiveId(null)
       setReady(true)
     })()
     return () => {

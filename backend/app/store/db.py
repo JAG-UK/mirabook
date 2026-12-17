@@ -76,7 +76,8 @@ CREATE TABLE IF NOT EXISTS readers (
   avatar TEXT NOT NULL DEFAULT '',
   settings_json TEXT NOT NULL DEFAULT '{}',
   updated_at TEXT NOT NULL,
-  deleted_at TEXT
+  deleted_at TEXT,
+  owner TEXT
 );
 CREATE TABLE IF NOT EXISTS reading_progress (
   reader_id TEXT NOT NULL,
@@ -151,6 +152,9 @@ class Store:
         word_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(saved_words)")}
         if word_cols and "page" not in word_cols:
             self._conn.execute("ALTER TABLE saved_words ADD COLUMN page INTEGER")
+        reader_cols = {r[1] for r in self._conn.execute("PRAGMA table_info(readers)")}
+        if reader_cols and "owner" not in reader_cols:
+            self._conn.execute("ALTER TABLE readers ADD COLUMN owner TEXT")
 
     def close(self) -> None:
         self._conn.close()
@@ -322,27 +326,59 @@ class Store:
     # single review — which is the price of not carrying an event log around.
     # It cannot lose a record, and it cannot resurrect a deleted one.
 
-    def list_readers(self, include_deleted: bool = False) -> list[Reader]:
+    def list_readers(
+        self, include_deleted: bool = False, owner: str | None = None
+    ) -> list[Reader]:
         sql = "SELECT * FROM readers"
+        where, args = [], []
+        if owner is not None:
+            where.append("owner = ?")
+            args.append(owner)
         if not include_deleted:
-            sql += " WHERE deleted_at IS NULL"
-        rows = self._conn.execute(sql + " ORDER BY name").fetchall()
+            where.append("deleted_at IS NULL")
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        rows = self._conn.execute(sql + " ORDER BY name", args).fetchall()
         return [Reader(**dict(r)) for r in rows]
 
-    def save_readers(self, readers: list[Reader]) -> list[Reader]:
-        """Merge a device's view of who exists, and hand back the merged list."""
+    def get_reader(self, reader_id: str) -> Reader | None:
+        row = self._conn.execute(
+            "SELECT * FROM readers WHERE id = ?", (reader_id,)
+        ).fetchone()
+        return Reader(**dict(row)) if row else None
+
+    def count_unowned_readers(self) -> int:
+        """Readers no login owns — made before separation, or while auth was
+        off. Invisible to every login until adopted with one UPDATE."""
+        return self._conn.execute(
+            "SELECT COUNT(*) FROM readers WHERE owner IS NULL"
+        ).fetchone()[0]
+
+    def save_readers(self, readers: list[Reader], owner: str | None = None) -> list[Reader]:
+        """Merge a device's view of who exists, and hand back the merged list.
+
+        A reader the server has never seen belongs to whoever introduces it;
+        one that already belongs to someone is not this caller's to change,
+        and is skipped rather than overwritten. With auth off there is no
+        identity: every reader stays unowned and every caller is everyone.
+        """
         with self._lock:
             existing = {
-                r["id"]: r["updated_at"]
-                for r in self._conn.execute("SELECT id, updated_at FROM readers")
+                r["id"]: (r["updated_at"], r["owner"])
+                for r in self._conn.execute("SELECT id, updated_at, owner FROM readers")
             }
             for reader in readers:
-                if not _newer(reader.updated_at, existing.get(reader.id)):
+                row = existing.get(reader.id)
+                if row is None:
+                    stamped = owner
+                elif not _newer(reader.updated_at, row[0]) or row[1] != owner:
                     continue
+                else:
+                    stamped = row[1]
                 self._conn.execute(
                     "INSERT OR REPLACE INTO readers "
-                    "(id, name, avatar, settings_json, updated_at, deleted_at) "
-                    "VALUES (?,?,?,?,?,?)",
+                    "(id, name, avatar, settings_json, updated_at, deleted_at, owner) "
+                    "VALUES (?,?,?,?,?,?,?)",
                     (
                         reader.id,
                         reader.name,
@@ -350,10 +386,12 @@ class Store:
                         reader.settings_json,
                         reader.updated_at,
                         reader.deleted_at,
+                        stamped,
                     ),
                 )
+                existing[reader.id] = (reader.updated_at, stamped)
             self._conn.commit()
-        return self.list_readers()
+        return self.list_readers(owner=owner)
 
     def sync(self, reader_id: str, since: str | None, incoming: SyncPayload) -> SyncPayload:
         """Merge what a device has, then return everything it has not seen.

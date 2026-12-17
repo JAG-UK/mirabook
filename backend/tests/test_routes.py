@@ -481,3 +481,123 @@ def test_basic_auth_guards_every_route_when_configured(tmp_path, monkeypatch, pr
             assert c.get("/api/health", auth=("reader", "s3cret")).status_code == 200
     finally:
         get_settings.cache_clear()
+
+
+# --- reader separation ---
+
+
+def test_each_login_sees_and_touches_only_its_own_readers(tmp_path, monkeypatch):
+    """Two logins, two silos: a reader belongs to the login that introduced
+    it, and neither can see, rename, or sync the other's."""
+    monkeypatch.setenv("MIRABOOK_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("MIRABOOK_BASIC_AUTH", "alice:a1,bob:b2")
+    get_settings.cache_clear()
+    from app.main import create_app
+
+    alice_reader = {
+        "id": "r1",
+        "name": "Alice",
+        "avatar": "",
+        "settings_json": "{}",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "deleted_at": None,
+    }
+    try:
+        with TestClient(create_app()) as c:
+            pushed = c.put("/api/readers", json=[alice_reader], auth=("alice", "a1"))
+            assert [r["id"] for r in pushed.json()] == ["r1"]
+            # Bob's picker is empty: Alice's reader is not on his list.
+            assert c.get("/api/readers", auth=("bob", "b2")).json() == []
+            assert c.post("/api/readers/r1/sync", json={}, auth=("bob", "b2")).status_code == 403
+            hijack = {
+                **alice_reader,
+                "name": "Hijacked",
+                "updated_at": "2026-06-01T00:00:00Z",
+            }
+            c.put("/api/readers", json=[hijack], auth=("bob", "b2"))
+            alice_view = c.get("/api/readers", auth=("alice", "a1")).json()
+            assert [r["name"] for r in alice_view] == ["Alice"]
+            # Bob's own reader works end to end and stays out of Alice's list.
+            bob_reader = {
+                **alice_reader,
+                "id": "r2",
+                "name": "Bob",
+                "updated_at": "2026-01-02T00:00:00Z",
+            }
+            pushed_bob = c.put("/api/readers", json=[bob_reader], auth=("bob", "b2"))
+            assert [r["id"] for r in pushed_bob.json()] == ["r2"]
+            assert c.post("/api/readers/r2/sync", json={}, auth=("bob", "b2")).status_code == 200
+            alice_ids = [r["id"] for r in c.get("/api/readers", auth=("alice", "a1")).json()]
+            assert alice_ids == ["r1"]
+    finally:
+        get_settings.cache_clear()
+
+
+def test_unowned_readers_hide_until_adopted(tmp_path, monkeypatch, capsys):
+    """Readers made before separation have no owner: no login sees or touches
+    them until an admin adopts them with one UPDATE — which is what the
+    startup warning tells the admin to run."""
+    monkeypatch.setenv("MIRABOOK_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("MIRABOOK_BASIC_AUTH", raising=False)
+    get_settings.cache_clear()
+    from app.main import create_app
+
+    old_reader = {
+        "id": "r1",
+        "name": "Old",
+        "avatar": "",
+        "settings_json": "{}",
+        "updated_at": "2026-01-01T00:00:00Z",
+        "deleted_at": None,
+    }
+    try:
+        # The pre-separation world: auth off, every reader shared.
+        with TestClient(create_app()) as c:
+            c.put("/api/readers", json=[old_reader])
+        # Auth on: the old reader is invisible to every login, and the server
+        # says so at startup with the fix.
+        monkeypatch.setenv("MIRABOOK_BASIC_AUTH", "alice:a1")
+        get_settings.cache_clear()
+        capsys.readouterr()
+        with TestClient(create_app()) as c:
+            assert c.get("/api/readers", auth=("alice", "a1")).json() == []
+            denied = c.post("/api/readers/r1/sync", json={}, auth=("alice", "a1"))
+            assert denied.status_code == 403
+            assert "no owner" in capsys.readouterr().err
+            # The documented adoption names an owner, and it appears.
+            store = c.app.state.store
+            store._conn.execute("UPDATE readers SET owner = 'alice' WHERE owner IS NULL")
+            store._conn.commit()
+            seen = c.get("/api/readers", auth=("alice", "a1")).json()
+            assert [r["id"] for r in seen] == ["r1"]
+    finally:
+        get_settings.cache_clear()
+
+
+# --- static SPA serving ---
+
+
+def test_the_spa_route_cannot_escape_its_static_dir(tmp_path, monkeypatch, provider):
+    """serve.sh points MIRABOOK_STATIC_DIR at the built frontend; the
+    catch-all must still serve real assets and the index fallback, but a
+    path that resolves outside the directory must never reach the disk."""
+    static = tmp_path / "dist"
+    static.mkdir()
+    (static / "index.html").write_text("<!doctype html>")
+    (static / "app.js").write_text("console.log(1)")
+    secret = tmp_path / "secret.txt"
+    secret.write_text("s3cret-outside")
+    monkeypatch.setenv("MIRABOOK_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("MIRABOOK_STATIC_DIR", str(static))
+    get_settings.cache_clear()
+    from app.main import create_app
+
+    try:
+        with TestClient(create_app()) as c:
+            escaped = c.get("/..%2fsecret.txt")
+            assert "s3cret-outside" not in escaped.text
+            assert "console.log" not in escaped.text
+            assert c.get("/app.js").text == "console.log(1)"
+            assert "doctype" in c.get("/some/client/route").text
+    finally:
+        get_settings.cache_clear()

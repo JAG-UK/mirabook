@@ -1,5 +1,6 @@
 import base64
 import secrets
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,6 +22,14 @@ async def lifespan(app: FastAPI):
     (data / "media").mkdir(parents=True, exist_ok=True)
     app.state.settings = s
     app.state.store = Store(data / "mirabook.db")
+    if s.basic_auth and (orphans := app.state.store.count_unowned_readers()):
+        print(
+            f"mirabook: {orphans} reader(s) have no owner, so no login can see"
+            " them. To hand them to one user, run on the server, naming that"
+            f" user: UPDATE readers SET owner='<username>' WHERE owner IS NULL;"
+            f" (sqlite3 {data / 'mirabook.db'})",
+            file=sys.stderr,
+        )
     yield
     app.state.store.close()
 
@@ -36,9 +45,19 @@ def create_app() -> FastAPI:
     )
 
     # Optional HTTP Basic auth — recommended when exposing over the internet.
+    # One credential per person: comma-separated user:pass pairs. The username
+    # is the identity that owns readers; a single pair (the original format)
+    # still works, with everyone sharing one login.
+    users: dict[str, str] = {}
     if s.basic_auth:
-        expected = s.basic_auth
+        for entry in s.basic_auth.split(","):
+            name, _, password = entry.strip().partition(":")
+            if name and password:
+                users[name] = password
+        if not users:
+            raise ValueError("MIRABOOK_BASIC_AUTH is set but holds no user:pass pair")
 
+    if users:
         @app.middleware("http")
         async def basic_auth(request: Request, call_next):
             header = request.headers.get("authorization", "")
@@ -47,7 +66,10 @@ def create_app() -> FastAPI:
                     decoded = base64.b64decode(header[6:]).decode()
                 except Exception:
                     decoded = ""
-                if secrets.compare_digest(decoded, expected):
+                name, _, password = decoded.partition(":")
+                expected = users.get(name)
+                if expected is not None and secrets.compare_digest(password, expected):
+                    request.state.user = name
                     return await call_next(request)
             return Response(
                 status_code=401,
@@ -71,13 +93,16 @@ def create_app() -> FastAPI:
     if s.static_dir:
         static = Path(s.static_dir)
         if static.is_dir():
+            root = static.resolve()
 
             @app.get("/{full_path:path}")
             async def spa(full_path: str):
                 if full_path.startswith(("api/", "media/")):
                     return Response(status_code=404)
-                candidate = static / full_path
-                if full_path and candidate.is_file():
+                # Resolve and contain: an encoded ".." (or a "//"-style
+                # absolute join) must never serve files outside the build.
+                candidate = (static / full_path).resolve()
+                if full_path and candidate.is_relative_to(root) and candidate.is_file():
                     return FileResponse(candidate)
                 return FileResponse(static / "index.html")
 
