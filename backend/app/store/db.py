@@ -203,6 +203,12 @@ class Store:
             self._conn.execute("DELETE FROM translations WHERE book_id = ?", (book_id,))
             self._conn.execute("DELETE FROM blocks WHERE book_id = ?", (book_id,))
             self._conn.execute("DELETE FROM books WHERE id = ?", (book_id,))
+            # Bookmarks and favourites for a deleted book are dead weight that
+            # would otherwise keep syncing to every device forever. Saved
+            # words are deliberately kept: they are study records with the
+            # book's title denormalised into them, still useful after removal.
+            self._conn.execute("DELETE FROM reading_progress WHERE book_id = ?", (book_id,))
+            self._conn.execute("DELETE FROM favourites WHERE book_id = ?", (book_id,))
             self._conn.commit()
 
     def sources(self) -> set[str]:

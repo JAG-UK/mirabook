@@ -152,6 +152,15 @@ def test_upload_rejects_unsupported_file_types(client: TestClient, filename):
     assert "PDF and EPUB" in r.json()["detail"]
 
 
+def test_upload_rejects_an_oversized_file(client: TestClient, tmp_path, monkeypatch):
+    monkeypatch.setattr(routes, "MAX_UPLOAD_BYTES", 10)
+    r = client.post("/api/books", files={"file": ("big.pdf", b"x" * 64, "application/pdf")})
+    assert r.status_code == 413
+    assert "capped" in r.json()["detail"]
+    # The partial upload is cleaned up, not left squatting on the disk.
+    assert list((tmp_path / "media").rglob("source.pdf")) == []
+
+
 def test_upload_ingests_a_pdf_and_stores_its_source(client: TestClient, tmp_path):
     with SAMPLE.open("rb") as f:
         r = client.post("/api/books", files={"file": ("don-quijote-es.pdf", f, "application/pdf")})

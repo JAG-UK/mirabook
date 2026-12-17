@@ -179,6 +179,22 @@ describe('syncing', () => {
     expect(syncReader).toHaveBeenCalledTimes(1)
   })
 
+  it('gives each reader its own request when profiles switch mid-sync', async () => {
+    const release: Record<string, (v: typeof nothing) => void> = {}
+    syncReader.mockImplementation((id) => new Promise((r) => (release[id] = r)))
+
+    const jon = syncNow(JON)
+    const maria = syncNow('r2')
+    // The second reader must not piggyback the first reader's request — its
+    // changes would not reach the server until the next timer tick.
+    expect(syncReader).toHaveBeenCalledTimes(2)
+    release[JON](nothing)
+    release['r2'](nothing)
+    await Promise.all([jon, maria])
+
+    expect(syncReader.mock.calls.map((c) => c[0]).sort()).toEqual(['r1', 'r2'])
+  })
+
   it('keeps a write made while the request was in flight', async () => {
     // The queue is cleared by what was sent, not wholesale — otherwise a page
     // turn during a sync is silently dropped.

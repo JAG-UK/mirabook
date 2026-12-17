@@ -8,20 +8,24 @@
 import { SavedWord, syncReader } from '../api/client'
 import { applyServer, pendingChanges, readerState } from './readerStore'
 
-let inFlight: Promise<boolean> | null = null
+// One in-flight request per reader, so switching profiles cannot let the new
+// reader's first tick piggyback the old reader's request.
+const inFlight = new Map<string, Promise<boolean>>()
 
 /**
  * Push what this device has changed and pull what it has not seen.
  *
- * Returns whether it reached the server. Concurrent calls share one request:
- * a page turn during a sync should not open a second.
+ * Returns whether it reached the server. Concurrent calls for the same reader
+ * share one request: a page turn during a sync should not open a second.
  */
 export async function syncNow(readerId: string): Promise<boolean> {
-  if (inFlight) return inFlight
-  inFlight = run(readerId).finally(() => {
-    inFlight = null
+  const existing = inFlight.get(readerId)
+  if (existing) return existing
+  const request = run(readerId).finally(() => {
+    inFlight.delete(readerId)
   })
-  return inFlight
+  inFlight.set(readerId, request)
+  return request
 }
 
 async function run(readerId: string): Promise<boolean> {

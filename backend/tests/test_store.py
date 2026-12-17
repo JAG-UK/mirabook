@@ -5,7 +5,16 @@ import sqlite3
 
 import pytest
 
-from app.models import Block, BlockType, BookMeta, TocEntry, TranslatedBlock
+from app.models import (
+    Block,
+    BlockType,
+    BookMeta,
+    Favourite,
+    ReadingProgress,
+    SyncPayload,
+    TocEntry,
+    TranslatedBlock,
+)
 from app.store.db import Store
 
 MODEL = "ollama:test#p1"
@@ -183,6 +192,25 @@ def test_delete_book_removes_rows_blocks_and_translations(loaded: Store):
     # ...and leaves other books alone.
     assert loaded.get_book("bk2") is not None
     assert len(loaded.get_page("bk2", 1)) == 3
+
+
+def test_delete_book_takes_bookmarks_and_favourites_with_it(loaded: Store):
+    """Orphan records would keep syncing to every device forever — the
+    frontend hides them, but they never stop travelling."""
+    loaded.sync(
+        "r1",
+        None,
+        SyncPayload(
+            progress=[ReadingProgress(book_id="bk1", page=2, updated_at="2026-12-17T10:00:00+00:00")],
+            favourites=[Favourite(book_id="bk1", created_at="2026-12-17T10:00:00+00:00")],
+        ),
+    )
+
+    loaded.delete_book("bk1")
+
+    after = loaded.sync("r1", None, SyncPayload())
+    assert after.progress == []
+    assert after.favourites == []
 
 
 # --- migration ---

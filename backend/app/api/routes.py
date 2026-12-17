@@ -121,9 +121,17 @@ async def list_shelves(req: Request, all: bool = False):
 
 SUPPORTED_UPLOADS = (".pdf", ".epub")
 
+# A generous cap for a book with scanned images — a runaway upload should not
+# be able to fill the disk. Module-level so tests can shrink it.
+MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+_COPY_CHUNK = 1024 * 1024
+
 
 @router.post("/books", response_model=BookMeta)
-async def upload_book(req: Request, file: UploadFile = File(...)):
+def upload_book(req: Request, file: UploadFile = File(...)):
+    """Sync def on purpose: ingest is CPU-bound (EPUB pagination especially),
+    and FastAPI runs sync routes in a threadpool, so the event loop — and
+    every other request — keeps moving while a book is ingested."""
     name = (file.filename or "").lower()
     ext = next((e for e in SUPPORTED_UPLOADS if name.endswith(e)), None)
     if not ext:
@@ -133,8 +141,19 @@ async def upload_book(req: Request, file: UploadFile = File(...)):
     media_dir = Path(s.data_dir) / "media" / book_id
     media_dir.mkdir(parents=True, exist_ok=True)
     src_path = media_dir / f"source{ext}"
-    with src_path.open("wb") as f:
-        shutil.copyfileobj(file.file, f)
+    written = 0
+    try:
+        with src_path.open("wb") as f:
+            while chunk := file.file.read(_COPY_CHUNK):
+                written += len(chunk)
+                if written > MAX_UPLOAD_BYTES:
+                    raise HTTPException(
+                        413, f"Uploads are capped at {MAX_UPLOAD_BYTES // 1_048_576} MB"
+                    )
+                f.write(chunk)
+    except HTTPException:
+        src_path.unlink(missing_ok=True)
+        raise
 
     title = Path(file.filename).stem
     meta, blocks = ingest_document(
