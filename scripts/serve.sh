@@ -39,6 +39,8 @@ export MIRABOOK_STATIC_DIR="$ROOT/frontend/dist"
 bold() { printf '\033[1m%s\033[0m\n' "$1"; }
 warn() { printf '\033[33m%s\033[0m\n' "$1"; }
 
+bold "Translation model: $MIRABOOK_OLLAMA_MODEL"
+
 # --- preflight ---
 command -v uv >/dev/null || { echo "uv not found — install from https://docs.astral.sh/uv/"; exit 1; }
 command -v pnpm >/dev/null || { echo "pnpm not found"; exit 1; }
@@ -84,8 +86,10 @@ trap cleanup EXIT INT TERM
 # by the very auth we just enabled.
 HEALTH_AUTH=()
 [ -n "${MIRABOOK_BASIC_AUTH:-}" ] && HEALTH_AUTH=(-u "${MIRABOOK_BASIC_AUTH%%,*}")
+HEALTH_BODY=""
 for _ in $(seq 1 60); do
-  if curl -sf "${HEALTH_AUTH[@]}" "http://localhost:$PORT/api/health" >/dev/null 2>&1; then
+  # The body is kept, not discarded: it reports whether the model loaded.
+  if HEALTH_BODY="$(curl -sf "${HEALTH_AUTH[@]}" "http://localhost:$PORT/api/health")"; then
     READY=1
     break
   fi
@@ -98,6 +102,15 @@ if [ -z "${READY:-}" ]; then
   exit 1
 fi
 bold "Backend up at http://localhost:$PORT"
+# The health probe's ensure_ready is what loads the model into Ollama, so its
+# report card is the honest "loaded" marker.
+if printf '%s' "$HEALTH_BODY" | grep -q '"status": *"ok"'; then
+  MODEL="$(printf '%s' "$HEALTH_BODY" | grep -o '"model": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
+  bold "✓ Model ${MODEL:-$MIRABOOK_OLLAMA_MODEL} loaded and ready"
+else
+  DETAIL="$(printf '%s' "$HEALTH_BODY" | grep -o '"detail": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
+  printf '\033[33m✗ Model not ready: %b\033[0m\n' "${DETAIL:-health check gave no detail}"
+fi
 
 # --- reach it from elsewhere ---
 #
