@@ -27,6 +27,11 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PORT="${PORT:-8000}"
 HOST="${HOST:-127.0.0.1}"
+# backend/.env beats this default: an exported env var would shadow the file in
+# pydantic-settings, so take the file's value first, as with the auth line below.
+if [ -z "${MIRABOOK_OLLAMA_MODEL:-}" ]; then
+  MIRABOOK_OLLAMA_MODEL="$(grep -E '^MIRABOOK_OLLAMA_MODEL=' "$ROOT/backend/.env" 2>/dev/null | tail -1 | cut -d= -f2-)"
+fi
 export MIRABOOK_OLLAMA_MODEL="${MIRABOOK_OLLAMA_MODEL:-gemma2:27b}"
 export MIRABOOK_OLLAMA_HOST="${MIRABOOK_OLLAMA_HOST:-http://localhost:11434}"
 export MIRABOOK_STATIC_DIR="$ROOT/frontend/dist"
