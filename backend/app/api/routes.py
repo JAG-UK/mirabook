@@ -1,10 +1,13 @@
 import asyncio
+import hashlib
 import shutil
 import uuid
 from pathlib import Path
 
 from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
 
 from app.ingest.pdf import ingest_document
 from app.ingest.toc import derive_toc
@@ -22,6 +25,7 @@ from app.models import (
 )
 from app.store.db import Store, now_iso
 from app.translate.factory import get_provider
+from app.tts import synthesize
 
 router = APIRouter()
 
@@ -315,6 +319,66 @@ async def translate_pages(req: Request, book_id: str, body: TranslatePagesReques
         )
         for n in body.pages
     ]
+
+
+def _audio_path(settings, book_id: str, block_id: str, text: str) -> Path:
+    """Cache file for a block's speech. The hash covers voice and text, so an
+    edit or a voice change yields a new filename and the hash *is* the cache
+    key — no DB table."""
+    digest = hashlib.sha1(f"{settings.tts_voice}|{text}".encode()).hexdigest()[:16]
+    return Path(settings.data_dir) / "audio" / book_id / f"{block_id}--{digest}.mp3"
+
+
+def _readable(block) -> bool:
+    return block.type != BlockType.image and bool(block.text.strip())
+
+
+async def _ensure_audio(settings, book_id: str, block) -> Path:
+    path = _audio_path(settings, book_id, block.id, block.text)
+    if not path.exists():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(await run_in_threadpool(synthesize, block.text))
+        # ponytail: prunes stale siblings for this block only; no cross-book orphan sweep
+        for stale in path.parent.glob(f"{block.id}--*"):
+            if stale != path:
+                stale.unlink()
+    return path
+
+
+@router.get("/books/{book_id}/audio/{block_id}")
+async def get_block_audio(req: Request, book_id: str, block_id: str):
+    """Read one block aloud: synthesized on first request, then served from
+    disk. Served as MP3 — if lameenc were ever unavailable, synthesize() falls
+    back to WAV and browsers still play it."""
+    store = _store(req)
+    if not store.get_book(book_id):
+        raise HTTPException(404, "Book not found")
+    block = store.get_block(book_id, block_id)
+    if block is None or not _readable(block):
+        raise HTTPException(404, "No readable text in this block")
+    path = await _ensure_audio(_settings(req), book_id, block)
+    return FileResponse(path, media_type="audio/mpeg")
+
+
+class SynthesizePagesRequest(BaseModel):
+    pages: list[int]
+
+
+@router.post("/books/{book_id}/audio")
+async def synthesize_pages(req: Request, book_id: str, body: SynthesizePagesRequest):
+    """Pre-generate speech for every readable block on the given pages (used by
+    'download for offline, with audio'). Returns the block ids and their URLs."""
+    store = _store(req)
+    if not store.get_book(book_id):
+        raise HTTPException(404, "Book not found")
+    settings = _settings(req)
+    out = []
+    for n in body.pages:
+        for b in store.get_page(book_id, n):
+            if _readable(b):
+                await _ensure_audio(settings, book_id, b)
+                out.append({"id": b.id, "url": f"/api/books/{book_id}/audio/{b.id}"})
+    return out
 
 
 class ExplainRequest(BaseModel):

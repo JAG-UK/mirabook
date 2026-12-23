@@ -16,6 +16,9 @@ class Settings(BaseSettings):
 
     data_dir: str = "./data"
 
+    # Text-to-speech (audiobook mode) — any Piper voice name; es_ES = Castilian
+    tts_voice: str = "es_ES-carlfm-medium"
+
     # Ollama
     ollama_host: str = "http://localhost:11434"
     ollama_model: str = "translategemma:4b"

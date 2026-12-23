@@ -4,13 +4,15 @@
 // IndexedDB is unavailable — it just behaves as online-only.
 
 import { DBSchema, IDBPDatabase, openDB } from 'idb'
-import { BookMeta, PageData, Reader, Shelf, mediaUrl, translatePages } from '../api/client'
+import { BookMeta, PageData, Reader, Shelf, mediaUrl, synthesizePages, translatePages } from '../api/client'
 
 export interface OfflineBook {
   bookId: string
   meta: BookMeta
   pages: PageData[]
   images: Record<string, Blob> // src path -> blob
+  /** blockId -> mp3 blob. Absent on records downloaded before audio existed. */
+  audio?: Record<string, Blob>
   at: number
   bytes: number
 }
@@ -134,13 +136,15 @@ export interface DownloadProgress {
 }
 
 /**
- * Download an entire book (all pages translated + images) for offline reading,
- * reporting progress. Pages are translated in chunks via the batch endpoint,
- * which reuses the server-side cache, so re-downloading is cheap.
+ * Download an entire book (all pages translated, images, and — when
+ * `includeAudio` — synthesized speech) for offline reading, reporting
+ * progress. Pages are translated in chunks via the batch endpoint, which
+ * reuses the server-side cache, so re-downloading is cheap.
  */
 export async function downloadBook(
   meta: BookMeta,
   onProgress: (p: DownloadProgress) => void,
+  includeAudio = false,
 ): Promise<void> {
   const total = meta.page_count
   const CHUNK = 4
@@ -175,8 +179,32 @@ export async function downloadBook(
     onProgress({ done: i, total: srcs.size, label: 'Saving images' })
   }
 
+  // Speech, when asked for: same chunked batch pattern as translation — the
+  // server synthesizes cache-misses, we fetch the results into blobs.
+  const audio: Record<string, Blob> = {}
+  if (includeAudio) {
+    let done = 0
+    for (let start = 1; start <= total; start += CHUNK) {
+      const nums: number[] = []
+      for (let n = start; n < start + CHUNK && n <= total; n++) nums.push(n)
+      onProgress({ done, total, label: 'Synthesizing audio' })
+      const items = await synthesizePages(meta.id, nums)
+      for (const { id, url } of items) {
+        try {
+          const blob = await (await fetch(url)).blob()
+          audio[id] = blob
+          bytes += blob.size
+        } catch {
+          /* skip a failed block */
+        }
+        done++
+        onProgress({ done, total, label: 'Saving audio' })
+      }
+    }
+  }
+
   bytes += new Blob([JSON.stringify(pages)]).size
-  const record: OfflineBook = { bookId: meta.id, meta, pages, images, at: Date.now(), bytes }
+  const record: OfflineBook = { bookId: meta.id, meta, pages, images, audio, at: Date.now(), bytes }
 
   const d = await db()
   await d.put('books', record, meta.id)

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { BookMeta, Shelf, deleteBook, listBooks, listShelves, uploadBook } from '../api/client'
 import BookSpine from '../components/BookSpine'
@@ -36,18 +36,20 @@ export default function Library() {
   const [progress, setProgress] = useState<Record<string, DownloadProgress>>({})
   const [query, setQuery] = useState('')
   const [activeShelf, setActiveShelf] = useState<string | null>(null)
-  const [shown, setShown] = useState(PAGE)
   const [editing, setEditing] = useState<BookMeta | null>(null)
   const [allShelves, setAllShelves] = useState<Shelf[]>([])
-  const [favourites, setFavourites] = useState<Set<string>>(new Set())
+  const [, setFavTick] = useState(0) // bump to re-read favourites after a star toggle
   const [favOnly, setFavOnly] = useState(false)
   const fileInput = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
   const { active } = useProfile()
   const online = useOnline()
+  // Favourites are a synchronous read of the reader store — derive, don't mirror.
+  const favourites = listFavourites(active.id)
 
   const load = useCallback(async () => {
-    setDownloads(await getDownloadIndex())
+    const idx = await getDownloadIndex()
+    setDownloads(idx)
     try {
       const [b, s, every] = await Promise.all([listBooks(), listShelves(), listShelves(true)])
       setBooks(b)
@@ -57,8 +59,9 @@ export default function Library() {
       cacheLibrary(b)
       cacheShelves(s)
     } catch {
-      setBooks(await getCachedLibrary())
-      setShelves(await getCachedShelves())
+      const [cached, cachedShelves] = await Promise.all([getCachedLibrary(), getCachedShelves()])
+      setBooks(cached)
+      setShelves(cachedShelves)
       setReachable(false)
     } finally {
       setLoading(false)
@@ -66,13 +69,17 @@ export default function Library() {
   }, [])
 
   useEffect(() => {
-    load()
+    // Async IIFE: the fetch lands after this effect body has returned, so no
+    // setState happens synchronously here (same shape as Reader's meta load).
+    void (async () => {
+      await load()
+    })()
   }, [load, online])
 
-  useEffect(() => setFavourites(listFavourites(active.id)), [active.id])
-
   // A new search, shelf or filter starts the list from the top again.
-  useEffect(() => setShown(PAGE), [query, activeShelf, favOnly])
+  const filterKey = `${query}|${activeShelf ?? ''}|${favOnly}`
+  const [shownFor, setShownFor] = useState({ key: filterKey, n: PAGE })
+  const shown = shownFor.key === filterKey ? shownFor.n : PAGE
 
   async function onFile(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0]
@@ -90,10 +97,10 @@ export default function Library() {
     }
   }
 
-  async function startDownload(meta: BookMeta) {
+  async function startDownload(meta: BookMeta, includeAudio = false) {
     setProgress((p) => ({ ...p, [meta.id]: { done: 0, total: meta.page_count, label: 'Starting' } }))
     try {
-      await downloadBook(meta, (pr) => setProgress((p) => ({ ...p, [meta.id]: pr })))
+      await downloadBook(meta, (pr) => setProgress((p) => ({ ...p, [meta.id]: pr })), includeAudio)
       setDownloads(await getDownloadIndex())
     } catch (err) {
       setError(`Download failed: ${err}`)
@@ -123,7 +130,7 @@ export default function Library() {
       await deleteBook(meta.id)
       await deleteOfflineBook(meta.id)
       forgetFavourite(active.id, meta.id) // don't leave a phantom favourite
-      setFavourites(listFavourites(active.id))
+      setFavTick((t) => t + 1)
       await load()
     } catch (err) {
       setError(`Could not remove book: ${err}`)
@@ -152,17 +159,13 @@ export default function Library() {
     .slice(0, 4)
     .map((p) => ({ ...p, book: byId.get(p.bookId)! }))
 
-  const found = useMemo(
-    () => books.filter((b) => matchesBook(b, query) && (!favOnly || favourites.has(b.id))),
-    [books, query, favOnly, favourites],
-  )
-  const inShelf = useMemo(
-    () => (activeShelf ? found.filter((b) => (b.shelf ?? UNSHELVED) === activeShelf) : found),
-    [found, activeShelf],
-  )
+  // Plain filters, not memos: `favourites` is a fresh Set each render, so a
+  // memo over it would recompute anyway — these are cheap list operations.
+  const found = books.filter((b) => matchesBook(b, query) && (!favOnly || favourites.has(b.id)))
+  const inShelf = activeShelf ? found.filter((b) => (b.shelf ?? UNSHELVED) === activeShelf) : found
 
   // Grouped browse view: every shelf that still has something in it.
-  const grouped = useMemo(() => groupByShelf(found, shelves), [found, shelves])
+  const grouped = groupByShelf(found, shelves)
 
   // Browse by theme only when there is something to browse and no single
   // shelf or search is narrowing the view. Favourites still group by shelf.
@@ -180,11 +183,15 @@ export default function Library() {
       reachable={reachable}
       onOpen={(x) => navigate(`/read/${x.id}`)}
       onDownload={startDownload}
+      onDownloadAudio={(b) => startDownload(b, true)}
       onRemoveDownload={removeDownload}
       onRemove={removeBook}
       onEdit={setEditing}
       favourite={favourites.has(b.id)}
-      onToggleFavourite={(x) => setFavourites(toggleFavourite(active.id, x.id))}
+      onToggleFavourite={(x) => {
+        toggleFavourite(active.id, x.id)
+        setFavTick((t) => t + 1)
+      }}
     />
   )
 
@@ -438,7 +445,7 @@ export default function Library() {
           {inShelf.length > shown && (
             <div className="mt-4 text-center">
               <button
-                onClick={() => setShown((n) => n + PAGE)}
+                onClick={() => setShownFor({ key: filterKey, n: shown + PAGE })}
                 className="rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-600 hover:bg-stone-100"
               >
                 Show more ({inShelf.length - shown} left)

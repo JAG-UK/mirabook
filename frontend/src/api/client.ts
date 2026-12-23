@@ -179,6 +179,13 @@ export const getPage = (id: string, n: number) =>
 export const translatePages = (id: string, pages: number[]) =>
   postJSON<PageData[]>(`/api/books/${id}/translate`, { pages })
 
+export const audioUrl = (id: string, blockId: string) =>
+  `${BASE}/api/books/${id}/audio/${blockId}`
+
+/** Synthesize audio for every readable block on the given pages. */
+export const synthesizePages = (id: string, pages: number[]) =>
+  postJSON<{ id: string; url: string }[]>(`/api/books/${id}/audio`, { pages })
+
 export async function deleteBook(id: string): Promise<void> {
   const r = await fetch(`${BASE}/api/books/${id}`, { method: 'DELETE' })
   if (!r.ok) throw new Error(`${r.status} ${r.statusText}`)

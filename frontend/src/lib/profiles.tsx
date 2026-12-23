@@ -101,7 +101,7 @@ export function ProfileProvider({ children }: { children: ReactNode }) {
       // A selection the server's list does not confirm — someone else's reader
       // from before separation, or one since deleted — goes back to the picker
       // rather than syncing to it.
-      if (activeId && !known.some((r) => r.id === activeId)) setActiveId(null)
+      setActiveId((cur) => (cur && !known.some((r) => r.id === cur) ? null : cur))
       setReady(true)
     })()
     return () => {

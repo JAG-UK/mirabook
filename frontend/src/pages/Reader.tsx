@@ -8,6 +8,7 @@ import {
   BookMeta,
   PageData,
   alternatives,
+  audioUrl,
   explain,
   getBook,
   getPage,
@@ -50,19 +51,25 @@ export default function Reader() {
   const [page, setPage] = useState(() => asked ?? getProgress(active.id, bookId))
   const [dir, setDir] = useState<'next' | 'prev'>('next')
   const [data, setData] = useState<PageData | null>(null)
-  const [loading, setLoading] = useState(true)
+  // A page is loading whenever what is on screen is not the page we asked for.
+  const loading = data?.number !== page
   const [error, setError] = useState<string | null>(null)
 
   const [blurEnabled, setBlurEnabled] = useState(true)
+  const [audioOn, setAudioOn] = useState(false)
+  const [audioIdx, setAudioIdx] = useState(0)
+  const audioEl = useRef<HTMLAudioElement>(null)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [sel, setSel] = useState<SelectionState | null>(null)
   const [popover, setPopover] = useState<PopoverState | null>(null)
   const [tocOpen, setTocOpen] = useState(false)
-  const [leafKey, setLeafKey] = useState(0) // bump to replay the page-turn leaf
-  const firstPageRef = useRef(true)
+  const [turned, setTurned] = useState(false) // has any page turn happened yet?
 
   const cache = useRef<Map<number, PageData>>(new Map())
   const offlineRef = useRef<OfflineBook | undefined>(undefined)
+  // State mirror of offlineRef for render-phase reads (the blob-URL memos);
+  // callbacks keep using the ref so they never see a stale closure.
+  const [offlineRec, setOfflineRec] = useState<OfflineBook | undefined>(undefined)
   const offlineModeRef = useRef(false)
   const [servingOffline, setServingOffline] = useState(false)
 
@@ -75,7 +82,9 @@ export default function Reader() {
   useEffect(() => {
     let cancelled = false
     ;(async () => {
-      offlineRef.current = await getOfflineBook(bookId)
+      const rec = await getOfflineBook(bookId)
+      offlineRef.current = rec
+      setOfflineRec(rec)
       try {
         const m = await getBook(bookId)
         if (cancelled) return
@@ -83,7 +92,6 @@ export default function Reader() {
         setPage((p) => Math.min(Math.max(1, p), m.page_count))
       } catch (e) {
         if (cancelled) return
-        const rec = offlineRef.current
         if (rec) {
           goOffline()
           setMeta(rec.meta)
@@ -104,16 +112,6 @@ export default function Reader() {
   useEffect(() => {
     if (meta && !peeking) saveProgress(active.id, bookId, page)
   }, [active.id, bookId, page, meta, peeking])
-
-  // Replay the page-turn leaf on each turn (flip animation only).
-  useEffect(() => {
-    if (firstPageRef.current) {
-      firstPageRef.current = false
-      return
-    }
-    if (settings.animation === 'flip') setLeafKey((k) => k + 1)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [page])
 
   const localPage = (n: number): PageData =>
     offlineRef.current?.pages.find((p) => p.number === n) ?? {
@@ -152,13 +150,13 @@ export default function Reader() {
   // When offline, resolve image src paths to cached blob URLs.
   const blobUrls = useMemo(() => {
     const m: Record<string, string> = {}
-    if (servingOffline && offlineRef.current) {
-      for (const [src, blob] of Object.entries(offlineRef.current.images)) {
+    if (servingOffline && offlineRec) {
+      for (const [src, blob] of Object.entries(offlineRec.images)) {
         m[src] = URL.createObjectURL(blob)
       }
     }
     return m
-  }, [servingOffline])
+  }, [servingOffline, offlineRec])
   useEffect(() => () => Object.values(blobUrls).forEach((u) => URL.revokeObjectURL(u)), [blobUrls])
   const imageSrc = useCallback((src: string) => blobUrls[src] ?? mediaUrl(src), [blobUrls])
 
@@ -166,22 +164,20 @@ export default function Reader() {
   useEffect(() => {
     if (!meta) return
     let cancelled = false
-    setLoading(true)
-    setSel(null)
-    ensurePage(page)
-      .then((d) => {
+    // Async IIFE so the page data lands after this effect body has returned.
+    void (async () => {
+      try {
+        const d = await ensurePage(page)
         if (cancelled) return
         setData(d)
-        setLoading(false)
         // Peeking is a glance, so there is no next page to warm — and warming
         // one costs the model a translation nobody asked for.
         if (!peeking && page < meta.page_count) ensurePage(page + 1).catch(() => {})
-      })
-      .catch((e) => {
+      } catch (e) {
         if (cancelled) return
         setError(String(e))
-        setLoading(false)
-      })
+      }
+    })()
     return () => {
       cancelled = true
     }
@@ -192,12 +188,66 @@ export default function Reader() {
       if (!meta) return
       const target = Math.min(Math.max(1, n), meta.page_count)
       setPage((p) => {
-        if (target !== p) setDir(target > p ? 'next' : 'prev')
+        if (target !== p) {
+          setDir(target > p ? 'next' : 'prev')
+          setAudioIdx(0)
+          setTurned(true)
+          setSel(null)
+        }
         return target
       })
     },
     [meta],
   )
+
+  // --- audiobook mode: read the page aloud, block by block, and turn the
+  // page by itself when the last one ends. Stops at the end of the book.
+  const readable = useMemo(
+    () => (data?.blocks ?? []).filter((b) => b.type !== 'image' && b.text.trim()),
+    [data],
+  )
+
+  // Offline: resolve block audio from the downloaded blobs, like images.
+  const audioUrls = useMemo(() => {
+    const m: Record<string, string> = {}
+    if (servingOffline && offlineRec) {
+      for (const [id, blob] of Object.entries(offlineRec.audio ?? {})) {
+        m[id] = URL.createObjectURL(blob)
+      }
+    }
+    return m
+  }, [servingOffline, offlineRec])
+  useEffect(
+    () => () => Object.values(audioUrls).forEach((u) => URL.revokeObjectURL(u)),
+    [audioUrls],
+  )
+
+  const blockAudio = useCallback(
+    (b: Block) => audioUrls[b.id] ?? audioUrl(bookId, b.id),
+    [audioUrls, bookId],
+  )
+
+  useEffect(() => {
+    const el = audioEl.current
+    // Wait until the page on screen is the page we are on — mid-turn, `data`
+    // is still the old page and would read the wrong paragraph.
+    if (!audioOn || !el || data?.number !== page) return
+    const b = readable[audioIdx]
+    if (!b) {
+      // Nothing readable on this page: turn once the effect body has settled.
+      const t = setTimeout(() => {
+        if (meta && page < meta.page_count) go(page + 1)
+        else setAudioOn(false)
+      }, 0)
+      return () => clearTimeout(t)
+    }
+    el.src = blockAudio(b)
+    el.play().catch(() => {})
+    // Preload kick: have the server synthesize the next paragraph while this
+    // one plays — it hides the few seconds of CPU latency on first play.
+    const next = readable[audioIdx + 1]
+    if (next && !audioUrls[next.id]) fetch(blockAudio(next)).catch(() => {})
+  }, [audioOn, data, page, readable, audioIdx, meta, go, blockAudio, audioUrls])
 
   // Keyboard paging.
   useEffect(() => {
@@ -357,6 +407,7 @@ export default function Reader() {
                 // Turning it off means "I am reading here now", so the
                 // bookmark moves to this page rather than staying behind.
                 if (!next) saveProgress(active.id, bookId, page)
+                setSel(null) // the reloaded page invalidates any selection
                 setMode(next ? 'peek' : 'reading')
               }}
               title="Look around without moving your place in the book"
@@ -366,6 +417,15 @@ export default function Reader() {
               checked={blurEnabled}
               onChange={setBlurEnabled}
               title="Hide the translation until you hover or tap it"
+            />
+            <Toggle
+              label="Listen"
+              checked={audioOn}
+              onChange={(next) => {
+                if (!next) audioEl.current?.pause()
+                setAudioOn(next)
+              }}
+              title="Read the page aloud and turn pages automatically"
             />
             <div className="flex items-center gap-1 text-sm text-[color:var(--ink-soft)]">
               <button
@@ -403,9 +463,10 @@ export default function Reader() {
             <div>{meta?.target_lang ?? 'Translation'}</div>
           </div>
 
-          {/* a single page-leaf that sweeps from the spine (flip animation) */}
-          {settings.animation === 'flip' && leafKey > 0 && (
-            <div key={leafKey} className={`page-leaf ${dir === 'next' ? 'leaf-next' : 'leaf-prev'}`} aria-hidden />
+          {/* a single page-leaf that sweeps from the spine (flip animation);
+              keyed by page so each turn remounts and replays it */}
+          {settings.animation === 'flip' && turned && (
+            <div key={page} className={`page-leaf ${dir === 'next' ? 'leaf-next' : 'leaf-prev'}`} aria-hidden />
           )}
 
           {/* keyed by page so each turn replays slide/fade */}
@@ -462,6 +523,9 @@ export default function Reader() {
       >
         ›
       </button>
+
+      {/* The audiobook's voice — offscreen; controls live in the header. */}
+      <audio ref={audioEl} onEnded={() => setAudioIdx((i) => i + 1)} className="hidden" />
 
       <ChapterDrawer
         open={tocOpen}

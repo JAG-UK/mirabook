@@ -298,6 +298,13 @@ class Store:
         ).fetchall()
         return [self._row_to_block(r) for r in rows]
 
+    def get_block(self, book_id: str, block_id: str) -> Block | None:
+        row = self._conn.execute(
+            "SELECT * FROM blocks WHERE book_id = ? AND block_id = ?",
+            (book_id, block_id),
+        ).fetchone()
+        return self._row_to_block(row) if row else None
+
     def get_headings(self, book_id: str) -> list[Block]:
         """All heading blocks in reading order — input to TOC derivation."""
         rows = self._conn.execute(

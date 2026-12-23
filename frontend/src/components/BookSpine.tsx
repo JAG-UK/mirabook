@@ -26,6 +26,7 @@ interface Props {
   reachable: boolean
   onOpen: (book: BookMeta) => void
   onDownload: (book: BookMeta) => void
+  onDownloadAudio?: (book: BookMeta) => void
   onRemoveDownload: (book: BookMeta) => void
   onRemove: (book: BookMeta) => void
   onEdit: (book: BookMeta) => void
@@ -42,6 +43,7 @@ export default function BookSpine({
   reachable,
   onOpen,
   onDownload,
+  onDownloadAudio,
   onRemoveDownload,
   onRemove,
   onEdit,
@@ -127,9 +129,16 @@ export default function BookSpine({
             ✓
           </button>
         ) : reachable ? (
-          <button onClick={() => onDownload(book)} title="Download for offline">
-            ⤓
-          </button>
+          <>
+            <button onClick={() => onDownload(book)} title="Download for offline">
+              ⤓
+            </button>
+            {onDownloadAudio && (
+              <button onClick={() => onDownloadAudio(book)} title="Download for offline, with audio">
+                🔊
+              </button>
+            )}
+          </>
         ) : null}
       </div>
     </div>

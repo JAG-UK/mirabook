@@ -12,6 +12,7 @@ import type { BookMeta, PageData } from '../../src/api/client'
 vi.mock('../../src/api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../src/api/client')>()),
   translatePages: vi.fn(),
+  synthesizePages: vi.fn(),
   mediaUrl: (src: string) => `http://backend${src}`,
 }))
 
@@ -43,12 +44,15 @@ async function freshOffline(): Promise<Offline> {
 
 let offline: Offline
 let translatePages: ReturnType<typeof vi.fn>
+let synthesizePages: ReturnType<typeof vi.fn>
 
 beforeEach(async () => {
   offline = await freshOffline()
   const client = await import('../../src/api/client')
   translatePages = vi.mocked(client.translatePages) as unknown as ReturnType<typeof vi.fn>
   translatePages.mockReset()
+  synthesizePages = vi.mocked(client.synthesizePages) as unknown as ReturnType<typeof vi.fn>
+  synthesizePages.mockReset()
   vi.stubGlobal(
     'fetch',
     vi.fn(async () => ({ blob: async () => new Blob(['image-bytes']) })),
@@ -152,6 +156,52 @@ describe('downloading a book', () => {
     await offline.downloadBook(META, () => {})
     expect(Object.keys(await offline.getDownloadIndex())).toEqual(['bk1'])
     expect((await offline.getOfflineBook('bk1'))?.pages).toHaveLength(10)
+  })
+})
+
+describe('downloading with audio', () => {
+  beforeEach(() => {
+    translatePages.mockImplementation(async (_id: string, pages: number[]) => pages.map((n) => page(n)))
+    synthesizePages.mockImplementation(async (_id: string, pages: number[]) =>
+      pages.map((n) => ({ id: `p${n}-b0`, url: `/api/books/bk1/audio/p${n}-b0` })),
+    )
+  })
+
+  it('synthesizes in the same page chunks and stores blobs keyed by block id', async () => {
+    await offline.downloadBook(META, () => {}, true)
+
+    expect(synthesizePages.mock.calls.map((c) => c[1])).toEqual([[1, 2, 3, 4], [5, 6, 7, 8], [9, 10]])
+    const record = await offline.getOfflineBook('bk1')
+    expect(Object.keys(record!.audio!)).toHaveLength(10)
+    expect(record!.audio!['p1-b0']).toBeInstanceOf(Blob)
+  })
+
+  it('never touches the audio endpoint for a text-only download', async () => {
+    await offline.downloadBook(META, () => {})
+    expect(synthesizePages).not.toHaveBeenCalled()
+    expect((await offline.getOfflineBook('bk1'))?.audio).toEqual({})
+  })
+
+  it('skips a block whose audio fails rather than losing the book', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string) => {
+        if (url.includes('p3-b0')) throw new Error('offline')
+        return { blob: async () => new Blob(['audio-bytes']) }
+      }),
+    )
+    await offline.downloadBook(META, () => {}, true)
+
+    const record = await offline.getOfflineBook('bk1')
+    expect(Object.keys(record!.audio!)).toHaveLength(9)
+    expect(record!.pages).toHaveLength(10) // the book is still complete
+  })
+
+  it('reports audio progress as it goes', async () => {
+    const seen: string[] = []
+    await offline.downloadBook(META, (p) => seen.push(p.label), true)
+    expect(seen).toContain('Synthesizing audio')
+    expect(seen).toContain('Saving audio')
   })
 })
 
