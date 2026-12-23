@@ -106,10 +106,10 @@ bold "Backend up at http://localhost:$PORT"
 # report card is the honest "loaded" marker.
 if printf '%s' "$HEALTH_BODY" | grep -q '"status": *"ok"'; then
   MODEL="$(printf '%s' "$HEALTH_BODY" | grep -o '"model": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-  bold "✓ Model ${MODEL:-$MIRABOOK_OLLAMA_MODEL} loaded and ready"
+  printf '\033[1;32m✓ Model %s loaded and ready\033[0m\n' "${MODEL:-$MIRABOOK_OLLAMA_MODEL}"
 else
   DETAIL="$(printf '%s' "$HEALTH_BODY" | grep -o '"detail": *"[^"]*"' | head -1 | cut -d'"' -f4 || true)"
-  printf '\033[33m✗ Model not ready: %b\033[0m\n' "${DETAIL:-health check gave no detail}"
+  printf '\033[1;31m✗ Model not ready: %b\033[0m\n' "${DETAIL:-health check gave no detail}"
 fi
 
 # --- reach it from elsewhere ---
