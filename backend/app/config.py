@@ -1,5 +1,6 @@
 from functools import lru_cache
 
+from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -18,6 +19,9 @@ class Settings(BaseSettings):
 
     # Text-to-speech (audiobook mode) — any Piper voice name; es_ES = Castilian
     tts_voice: str = "es_ES-carlfm-medium"
+    # Speech rate multiplier: <1 slower, >1 faster. Changes re-synthesize (cache key).
+    # NB: Piper's response is sub-linear — measured 0.9 → ~+5% duration, 0.7 → ~+29%.
+    tts_speed: float = Field(0.85, gt=0, le=2)
 
     # Ollama
     ollama_host: str = "http://localhost:11434"

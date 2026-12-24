@@ -40,8 +40,15 @@ def _load():
 def synthesize(text: str) -> bytes:
     """Render one block of text to MP3 (WAV if lameenc is unavailable).
     Synchronous and CPU-bound — call from a threadpool, not the event loop."""
+    from piper_tts.config import SynthesisConfig  # deferred: tests import without piper
+
     voice = _load()
-    pcm = b"".join(chunk.audio_int16_bytes for chunk in voice.synthesize(text))
+    # length_scale is the inverse of the configured speed multiplier: >1 is slower.
+    speed = get_settings().tts_speed
+    pcm = b"".join(
+        chunk.audio_int16_bytes
+        for chunk in voice.synthesize(text, SynthesisConfig(length_scale=1.0 / speed))
+    )
     try:
         import lameenc
     except ImportError:

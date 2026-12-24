@@ -427,6 +427,8 @@ body {
   left: 50%;
   transform: translateX(-50%);
   z-index: 3;
+  display: flex; /* download buttons sit side by side, not stacked */
+  gap: 3px;
 }
 .spine-foot button,
 .spine-foot span {

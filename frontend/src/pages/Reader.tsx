@@ -58,6 +58,7 @@ export default function Reader() {
   const [blurEnabled, setBlurEnabled] = useState(true)
   const [audioOn, setAudioOn] = useState(false)
   const [audioIdx, setAudioIdx] = useState(0)
+  const [playing, setPlaying] = useState(false) // mirrors the element; its events keep it honest
   const audioEl = useRef<HTMLAudioElement>(null)
   const [hoveredId, setHoveredId] = useState<string | null>(null)
   const [sel, setSel] = useState<SelectionState | null>(null)
@@ -226,6 +227,13 @@ export default function Reader() {
     (b: Block) => audioUrls[b.id] ?? audioUrl(bookId, b.id),
     [audioUrls, bookId],
   )
+
+  const togglePlay = useCallback(() => {
+    const el = audioEl.current
+    if (!el) return
+    if (el.paused) el.play().catch(() => {})
+    else el.pause()
+  }, [])
 
   useEffect(() => {
     const el = audioEl.current
@@ -524,8 +532,54 @@ export default function Reader() {
         ›
       </button>
 
-      {/* The audiobook's voice — offscreen; controls live in the header. */}
-      <audio ref={audioEl} onEnded={() => setAudioIdx((i) => i + 1)} className="hidden" />
+      {/* Audiobook transport — floating pill, only while Listen is on. */}
+      {audioOn && (
+        <div
+          role="group"
+          aria-label="Audiobook controls"
+          className="fixed bottom-4 left-1/2 z-20 flex -translate-x-1/2 items-center gap-0.5 rounded-full border border-stone-300/70 bg-white/85 px-1.5 py-1 shadow-md backdrop-blur"
+        >
+          <button
+            onClick={() => setAudioIdx((i) => Math.max(0, i - 1))}
+            disabled={audioIdx === 0}
+            aria-label="Previous paragraph"
+            title="Previous paragraph"
+            className="rounded-full px-2 py-1 text-stone-500 transition hover:bg-black/5 hover:text-stone-800 disabled:pointer-events-none disabled:opacity-30"
+          >
+            ⏮
+          </button>
+          <button
+            onClick={togglePlay}
+            aria-label={playing ? 'Pause' : 'Play'}
+            title={playing ? 'Pause' : 'Play'}
+            className="rounded-full px-2.5 py-1 text-xl leading-none text-stone-600 transition hover:bg-black/5 hover:text-stone-900"
+          >
+            {playing ? '⏸' : '▶'}
+          </button>
+          <button
+            onClick={() => setAudioIdx((i) => i + 1)}
+            aria-label="Next paragraph"
+            title="Next paragraph"
+            className="rounded-full px-2 py-1 text-stone-500 transition hover:bg-black/5 hover:text-stone-800"
+          >
+            ⏭
+          </button>
+          {readable.length > 0 && (
+            <span className="px-1.5 text-xs tabular-nums text-stone-500">
+              {Math.min(audioIdx + 1, readable.length)} / {readable.length}
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* The audiobook's voice — offscreen. */}
+      <audio
+        ref={audioEl}
+        onEnded={() => setAudioIdx((i) => i + 1)}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        className="hidden"
+      />
 
       <ChapterDrawer
         open={tocOpen}

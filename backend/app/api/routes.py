@@ -322,10 +322,11 @@ async def translate_pages(req: Request, book_id: str, body: TranslatePagesReques
 
 
 def _audio_path(settings, book_id: str, block_id: str, text: str) -> Path:
-    """Cache file for a block's speech. The hash covers voice and text, so an
-    edit or a voice change yields a new filename and the hash *is* the cache
-    key — no DB table."""
-    digest = hashlib.sha1(f"{settings.tts_voice}|{text}".encode()).hexdigest()[:16]
+    """Cache file for a block's speech. The hash covers voice, speed and text,
+    so an edit, a voice change or a speed change yields a new filename and the
+    hash *is* the cache key — no DB table."""
+    key = f"{settings.tts_voice}|{settings.tts_speed}|{text}"
+    digest = hashlib.sha1(key.encode()).hexdigest()[:16]
     return Path(settings.data_dir) / "audio" / book_id / f"{block_id}--{digest}.mp3"
 
 
